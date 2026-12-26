@@ -1,0 +1,9 @@
+on boot
+    insmod /vendor/lib/modules/wlan.ko
+    write /sys/kernel/boot_wlan/boot_wlan 1
+    wait /sys/class/net/wlan0 10
+    mkdir /vendor/etc/wifi/sockets 0700 root root
+    exec u:r:recovery:s0 -- /system/bin/wpa_supplicant -B -Dnl80211 -iwlan0 -c/vendor/etc/wifi/wpa_supplicant.conf
+    exec u:r:recovery:s0 -- /system/bin/dhcpcd wlan0
+    setprop service.adb.tcp.port 5555
+    restart adbd

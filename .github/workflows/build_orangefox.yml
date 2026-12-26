@@ -1,0 +1,140 @@
+name: Build OrangeFox recovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out device tree
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo apt-get clean
+          sudo docker system prune --all --force
+          sudo rm -rf \
+            /opt/ghc \
+            /usr/local/lib/android/sdk \
+            /usr/local/share/boost \
+            /usr/share/dotnet
+          df -h /
+
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            bc \
+            bison \
+            build-essential \
+            ca-certificates \
+            device-tree-compiler \
+            flex \
+            gcc-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi \
+            git \
+            kmod \
+            libelf-dev \
+            libncurses-dev \
+            libssl-dev \
+            python3 \
+            rsync
+
+      - name: Build kernel and WLAN module
+        shell: bash
+        run: |
+          set -euo pipefail
+          kernel_dir="$RUNNER_TEMP/kernel_rova"
+          kernel_out="$RUNNER_TEMP/kernel_out"
+          clang_dir="$kernel_dir/prebuilts-master/clang/host/linux-x86/clang-r416183b"
+
+          git clone --depth=1 --branch 15-dev \
+            https://github.com/iusmac/kernel_rova.git "$kernel_dir"
+          git clone --depth=1 --branch lineage-20.0 \
+            https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git \
+            "$clang_dir"
+          export PATH="$clang_dir/bin:$PATH"
+          test -x "$clang_dir/bin/clang"
+          mkdir -p "$kernel_out"
+
+          make_args=(
+            ARCH=arm64
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
+          make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" vendor/msm8937_defconfig
+          "$kernel_dir/scripts/kconfig/merge_config.sh" -m -O "$kernel_out" \
+            "$kernel_out/.config" \
+            "$kernel_dir/arch/arm64/configs/vendor/xiaomi/msm8937/mi8917.config" \
+            "$kernel_dir/arch/arm64/configs/vendor/xiaomi/msm8937/riva.config"
+
+          # MSM8937 selects the Pronto WLAN Kconfig symbol for the wlan.ko driver.
+          "$kernel_dir/scripts/config" --file "$kernel_out/.config" --module PRONTO_WLAN
+          make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" olddefconfig
+          grep --fixed-strings --line-regexp --quiet 'CONFIG_PRONTO_WLAN=m' "$kernel_out/.config"
+          make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" -j2 Image.gz-dtb modules
+
+          image="$kernel_out/arch/arm64/boot/Image.gz-dtb"
+          module="$kernel_out/drivers/staging/prima/wlan.ko"
+          kernel_release="$(make -s -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" kernelrelease)"
+          module_release="$(modinfo --field vermagic "$module")"
+          test -s "$image"
+          test -s "$module"
+          test "${module_release%% *}" = "$kernel_release"
+
+          install -D -m 0644 "$image" prebuilt/Image.gz-dtb
+          install -D -m 0644 "$module" prebuilt/wifi_modules/wlan.ko
+
+      - name: Sync OrangeFox sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          builder_dir="$RUNNER_TEMP/rova_builder"
+          git clone --depth=1 --branch orfox-12.1 \
+            https://github.com/iusmac/rova_builder.git "$builder_dir"
+          sed -i 's/^CCACHE_SIZE=.*/CCACHE_SIZE=8GB/' "$builder_dir/env.list"
+          sed -i '/^[[:space:]]*--tty /d' \
+            "$builder_dir/ContainerizedRecoveryBuilder/run.sh"
+
+          cd "$builder_dir"
+          printf 'Y\nY\nn\n' | ./orangefox_builder.sh
+
+      - name: Apply device tree and OrangeFox patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          builder_dir="$RUNNER_TEMP/rova_builder"
+          rsync --archive --delete --exclude='.git/' \
+            "$GITHUB_WORKSPACE/" "$builder_dir/src/device/xiaomi/rova/"
+
+          cd "$builder_dir/src"
+          printf 'Y\nY\nY\nY\nY\nY\n' | bash device/xiaomi/rova/patches/apply.sh
+
+          # Keep the recovery build within hosted-runner memory limits.
+          sed -i 's/__JOBS__="$(nproc --all)"/__JOBS__=2/' \
+            "$builder_dir/ContainerizedRecoveryBuilder/entrypoint.sh"
+          grep --fixed-strings --line-regexp --quiet '__JOBS__=2' \
+            "$builder_dir/ContainerizedRecoveryBuilder/entrypoint.sh"
+
+      - name: Build recovery image
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/rova_builder"
+          printf 'n\nn\nY\n' | ./orangefox_builder.sh
+          test -s src/out/target/product/rova/recovery.img
+
+      - name: Upload recovery image
+        uses: actions/upload-artifact@v4
+        with:
+          name: orangefox-rova-recovery
+          path: ${{ runner.temp }}/rova_builder/src/out/target/product/rova/recovery.img
+          if-no-files-found: error
+          retention-days: 7
