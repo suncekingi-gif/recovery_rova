@@ -76,9 +76,20 @@ jobs:
             "$kernel_dir/arch/arm64/configs/vendor/xiaomi/msm8937/riva.config"
 
           # MSM8937 selects the Pronto WLAN Kconfig symbol for the wlan.ko driver.
-          "$kernel_dir/scripts/config" --file "$kernel_out/.config" --module PRONTO_WLAN
+          # KSU/SUSFS are not needed for recovery and break the vmlinux link.
+          "$kernel_dir/scripts/config" --file "$kernel_out/.config" \
+            --module PRONTO_WLAN \
+            --disable KSU_SUSFS_TRY_UMOUNT \
+            --disable KSU_SUSFS \
+            --disable KSU
           make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" olddefconfig
           grep --fixed-strings --line-regexp --quiet 'CONFIG_PRONTO_WLAN=m' "$kernel_out/.config"
+
+          if grep -Eq '^CONFIG_KSU(_SUSFS)?=y' "$kernel_out/.config"; then
+            echo "KSU/SUSFS masih aktif"
+            exit 1
+          fi
+
           make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" -j2 Image.gz-dtb modules
 
           image="$kernel_out/arch/arm64/boot/Image.gz-dtb"
@@ -122,13 +133,20 @@ jobs:
             "$builder_dir/ContainerizedRecoveryBuilder/entrypoint.sh"
           grep --fixed-strings --line-regexp --quiet '__JOBS__=2' \
             "$builder_dir/ContainerizedRecoveryBuilder/entrypoint.sh"
+
+      # Password is stored in plain text inside recovery.img.
       - name: Inject Wi-Fi credentials
         env:
           WIFI_SSID: ${{ secrets.WIFI_SSID }}
           WIFI_PSK: ${{ secrets.WIFI_PSK }}
         run: |
-          mkdir -p "$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root/vendor/etc/wifi"
-          cat <<EOF > "$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root/vendor/etc/wifi/wpa_supplicant.conf"
+          if [ -z "$WIFI_SSID" ] || [ -z "$WIFI_PSK" ]; then
+            echo "Secret Wi-Fi kosong, dilewati."
+            exit 0
+          fi
+          wifi_dir="$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root/vendor/etc/wifi"
+          mkdir -p "$wifi_dir"
+          cat <<EOF > "$wifi_dir/wpa_supplicant.conf"
           ctrl_interface=/data/misc/wifi/sockets
           update_config=1
 
@@ -138,7 +156,6 @@ jobs:
               key_mgmt=WPA-PSK
           }
           EOF
-
 
       - name: Build recovery image
         shell: bash
