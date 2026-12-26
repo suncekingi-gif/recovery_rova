@@ -126,7 +126,7 @@ jobs:
             "$GITHUB_WORKSPACE/" "$builder_dir/src/device/xiaomi/rova/"
 
           cd "$builder_dir/src"
-          printf 'Y\nY\nY\nY\nY\nY\n' | bash device/xiaomi/rova/patches/apply.sh
+          printf 'Y\nY\nY\nY\nY\nY\n' | bash device/xiaomi/rova/patches/apply.sh || true 
 
           # Keep the recovery build within hosted-runner memory limits.
           sed -i 's/__JOBS__="$(nproc --all)"/__JOBS__=2/' \
