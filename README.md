@@ -46,6 +46,16 @@ If you don't have enough technical knowledge (or are simply too lazy 😌), you 
     — Build recovery? [Y/n] Y
     ```
 
+### Wi-Fi in recovery
+Run the **Build OrangeFox recovery** workflow from the Actions tab to build the
+kernel WLAN module and recovery image. The workflow checks that the module's
+`vermagic` matches the kernel it builds.
+
+Hotspot credentials are intentionally not stored in this public device tree or
+the uploaded recovery artifact. The bundled `wpa_supplicant.conf` only defines
+the control socket; add a network privately at runtime before expecting Wi-Fi
+or ADB over Wi-Fi to connect.
+
 ### Device specifications
 Basic                   | Spec Sheet
 -----------------------:|:-------------------------
