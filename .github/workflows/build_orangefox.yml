@@ -122,6 +122,23 @@ jobs:
             "$builder_dir/ContainerizedRecoveryBuilder/entrypoint.sh"
           grep --fixed-strings --line-regexp --quiet '__JOBS__=2' \
             "$builder_dir/ContainerizedRecoveryBuilder/entrypoint.sh"
+      - name: Inject Wi-Fi credentials
+        env:
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root/vendor/etc/wifi"
+          cat <<EOF > "$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root/vendor/etc/wifi/wpa_supplicant.conf"
+          ctrl_interface=/data/misc/wifi/sockets
+          update_config=1
+
+          network={
+              ssid="$WIFI_SSID"
+              psk="$WIFI_PSK"
+              key_mgmt=WPA-PSK
+          }
+          EOF
+
 
       - name: Build recovery image
         shell: bash
