@@ -53,8 +53,13 @@ jobs:
           kernel_out="$RUNNER_TEMP/kernel_out"
           clang_dir="$kernel_dir/prebuilts-master/clang/host/linux-x86/clang-r416183b"
 
-          git clone --depth=1 --branch 15-dev \
-            https://github.com/iusmac/kernel_rova.git "$kernel_dir"
+          # Same source commit as the R12 kernel that boots on riva.
+          git clone --filter=blob:none https://github.com/iusmac/kernel_rova.git "$kernel_dir"
+          if ! git -C "$kernel_dir" checkout 80d05a5fcb3a; then
+            echo "Commit 80d05a5fcb3a tidak ditemukan. Branch yang ada:"
+            git -C "$kernel_dir" branch -r
+            exit 1
+          fi
           git clone --depth=1 --branch lineage-20.0 \
             https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git \
             "$clang_dir"
@@ -69,26 +74,14 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu-
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
           )
-          make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" vendor/msm8937_defconfig
-          "$kernel_dir/scripts/kconfig/merge_config.sh" -m -O "$kernel_out" \
-            "$kernel_out/.config" \
-            "$kernel_dir/arch/arm64/configs/vendor/xiaomi/msm8937/mi8917.config" \
-            "$kernel_dir/arch/arm64/configs/vendor/xiaomi/msm8937/riva.config"
-
-          # MSM8937 selects the Pronto WLAN Kconfig symbol for the wlan.ko driver.
-          # KSU/SUSFS are not needed for recovery and break the vmlinux link.
-          "$kernel_dir/scripts/config" --file "$kernel_out/.config" \
-            --module PRONTO_WLAN \
-            --disable KSU_SUSFS_TRY_UMOUNT \
-            --disable KSU_SUSFS \
-            --disable KSU
+          # Config extracted from the R12 kernel, plus the WLAN driver as a module.
+          cp "$GITHUB_WORKSPACE/r12-kernel.config" "$kernel_out/.config"
+          "$kernel_dir/scripts/config" --file "$kernel_out/.config" --module PRONTO_WLAN
           make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" olddefconfig
-          grep --fixed-strings --line-regexp --quiet 'CONFIG_PRONTO_WLAN=m' "$kernel_out/.config"
-
-          if grep -Eq '^CONFIG_KSU(_SUSFS)?=y' "$kernel_out/.config"; then
-            echo "KSU/SUSFS masih aktif"
-            exit 1
-          fi
+          for opt in PRONTO_WLAN=m ARCH_MSM8917=y MACH_XIAOMI_RIVA=y \
+              INPUT_TOUCHSCREEN=y BUILD_ARM64_APPENDED_DTB_IMAGE=y; do
+            grep -qx "CONFIG_$opt" "$kernel_out/.config" || { echo "Hilang: $opt"; exit 1; }
+          done
 
           make -C "$kernel_dir" O="$kernel_out" "${make_args[@]}" -j2 Image.gz-dtb modules
 
@@ -126,7 +119,9 @@ jobs:
             "$GITHUB_WORKSPACE/" "$builder_dir/src/device/xiaomi/rova/"
 
           cd "$builder_dir/src"
-          printf 'Y\nY\nY\nY\nY\nY\n' | bash device/xiaomi/rova/patches/apply.sh || true 
+          printf 'Y\nY\nY\nY\nY\nY\n' | bash device/xiaomi/rova/patches/apply.sh 2>&1 \
+            | tee "$RUNNER_TEMP/patch.log" || true
+          grep -E 'patching file|FAILED' "$RUNNER_TEMP/patch.log" || true
 
           # Keep the recovery build within hosted-runner memory limits.
           sed -i 's/__JOBS__="$(nproc --all)"/__JOBS__=2/' \
