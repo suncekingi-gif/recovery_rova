@@ -90,6 +90,7 @@ jobs:
 
           install -D -m 0644 "$image" prebuilt/Image.gz-dtb
           install -D -m 0644 "$module" prebuilt/wifi_modules/wlan.ko
+          llvm-strip --strip-debug prebuilt/wifi_modules/wlan.ko
 
       - name: Sync OrangeFox sources
         shell: bash
@@ -137,7 +138,7 @@ jobs:
           wifi_dir="$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root/vendor/etc/wifi"
           mkdir -p "$wifi_dir"
           cat <<EOF > "$wifi_dir/wpa_supplicant.conf"
-          ctrl_interface=/data/misc/wifi/sockets
+          ctrl_interface=/tmp/wpa
           update_config=1
 
           network={
@@ -145,6 +146,73 @@ jobs:
               psk="$WIFI_PSK"
               key_mgmt=WPA-PSK
           }
+          EOF
+
+      - name: Set up ARM64 emulation
+        uses: docker/setup-qemu-action@v3
+
+      - name: Add Wi-Fi tools to recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rova_builder/src/device/xiaomi/rova/recovery/root"
+          out="$RUNNER_TEMP/wifi"
+          mkdir -p "$out/lib" "$out/bin" "$root/system/bin" "$root/system/wifi/lib" "$root/system/etc/init"
+
+          # wpa_supplicant (with its libraries) and a static busybox for DHCP.
+          docker run --rm --platform linux/arm64 -v "$out:/out" alpine:3.22 sh -ec '
+            apk add --no-cache wpa_supplicant busybox-static
+            wpa="$(command -v wpa_supplicant)"
+            cp "$wpa" /out/bin/wpa_supplicant
+            cp /bin/busybox.static /out/bin/bb
+            cp /lib/ld-musl-aarch64.so.1 /out/bin/
+            ldd "$wpa" | awk "/=>/ {print \$3}" | while read -r lib; do
+              cp -L "$lib" /out/lib/
+            done
+          '
+          cp "$out"/bin/* "$root/system/bin/"
+          cp "$out"/lib/* "$root/system/wifi/lib/"
+
+          cat <<'EOF' > "$root/system/bin/wifiup.sh"
+          #!/system/bin/sh
+          exec >/tmp/wifi.log 2>&1
+          set -x
+          i=0
+          while [ ! -d /firmware/image ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+          insmod /vendor/lib/modules/wlan.ko
+          echo 1 > /sys/kernel/boot_wlan/boot_wlan
+          i=0
+          while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+          mkdir -p /tmp/wpa
+          /system/bin/ld-musl-aarch64.so.1 --library-path /system/wifi/lib \
+            /system/bin/wpa_supplicant -Dnl80211 -iwlan0 \
+            -c/vendor/etc/wifi/wpa_supplicant.conf &
+          setprop service.adb.tcp.port 5555
+          stop adbd
+          start adbd
+          exec /system/bin/bb udhcpc -f -i wlan0 -s /system/bin/udhcpc.sh
+          EOF
+
+          cat <<'EOF' > "$root/system/bin/udhcpc.sh"
+          #!/system/bin/sh
+          case "$1" in
+            bound|renew)
+              /system/bin/bb ifconfig "$interface" "$ip" netmask "$subnet"
+              echo "IP: $ip"
+              ;;
+          esac
+          EOF
+          chmod 755 "$root"/system/bin/*
+
+          cat <<'EOF' > "$root/system/etc/init/init.recovery.wifi.rc"
+          service wifiup /system/bin/sh /system/bin/wifiup.sh
+              user root
+              oneshot
+              disabled
+              seclabel u:r:recovery:s0
+
+          on boot
+              start wifiup
           EOF
 
       - name: Build recovery image
