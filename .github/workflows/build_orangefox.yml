@@ -53,13 +53,8 @@ jobs:
           kernel_out="$RUNNER_TEMP/kernel_out"
           clang_dir="$kernel_dir/prebuilts-master/clang/host/linux-x86/clang-r416183b"
 
-          # Same source commit as the R12 kernel that boots on riva.
-          git clone --filter=blob:none https://github.com/iusmac/kernel_rova.git "$kernel_dir"
-          if ! git -C "$kernel_dir" checkout 80d05a5fcb3a; then
-            echo "Commit 80d05a5fcb3a tidak ditemukan. Branch yang ada:"
-            git -C "$kernel_dir" branch -r
-            exit 1
-          fi
+          git clone --depth=1 --branch 16-dev \
+            https://github.com/iusmac/kernel_rova.git "$kernel_dir"
           git clone --depth=1 --branch lineage-20.0 \
             https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git \
             "$clang_dir"
